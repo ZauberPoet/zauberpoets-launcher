@@ -1,0 +1,77 @@
+{
+  "branding": {
+    "name": "ZAUBERPOETS LAUNCHER",
+    "title": "ZAUBERPOETS",
+    "subtitle": "OFFIZIELLER LAUNCHER",
+    "developer": "by Mick Dundee Development",
+    "version": "v1.1",
+    "logo_path": ""
+  },
+  "servers": [
+    {
+      "name": "ZauberPoets RP",
+      "host": "185.45.149.40",
+      "port": 30120,
+      "info_port": 40120,
+      "max_players": 64
+    },
+    {
+      "name": "Wild West RP",
+      "host": "185.45.149.41",
+      "port": 30120,
+      "info_port": 40120,
+      "max_players": 64
+    },
+    {
+      "name": "Dundee's Ranch",
+      "host": "185.45.149.42",
+      "port": 30120,
+      "info_port": 40120,
+      "max_players": 48
+    }
+  ],
+  "teamspeak": {
+    "enabled": true,
+    "host": "185.45.149.40",
+    "port": 9987
+  },
+  "colors": {
+    "bg_dark": "#151210",
+    "bg_panel": "#1e1a16",
+    "bg_card": "#2a231c",
+    "bg_hover": "#3a3228",
+    "border": "#5c4a3a",
+    "border_subtle": "#3d342a",
+    "crimson": "#a03000",
+    "crimson_bright": "#d44a00",
+    "crimson_glow": "#ff6a00",
+    "text_primary": "#f0e6d3",
+    "text_secondary": "#bfb39a",
+    "text_muted": "#7a6f5f",
+    "text_light": "#fff8e7",
+    "success": "#4a5d23",
+    "success_bright": "#6b8e23",
+    "warning": "#8b6914",
+    "error": "#a03000",
+    "gold": "#c5a059",
+    "accent": "#3d2b1f"
+  },
+  "icons": {
+    "logo_symbol": "☽",
+    "title_icon": "☽",
+    "window_icon": "crimson_final.ico"
+  },
+  "teamspeak_servers": [
+    {
+      "name": "CrimsonVeil TS",
+      "host": "185.45.149.40",
+      "port": 9987
+    }
+  ],
+  "voice_plugin_map": {
+    "CrimsonVeil TS": "saltychat",
+    "Dundee's Ranch": "yaca",
+    "Wild West RP": "saltychat",
+    "ZauberPoets RP": "saltychat"
+  }
+}
