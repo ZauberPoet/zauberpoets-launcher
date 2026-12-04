@@ -23,7 +23,7 @@ from launcher_core import (GAME_MODE_REDM, GAME_MODE_FIVEM, find_redm, find_five
 
 class HomePanel(QWidget):
     launch_requested = pyqtSignal(str, bool)  # game_mode, clear_cache
-    mode_changed = pyqtSignal(str)            # game_mode - lets typography swap
+    mode_changed = pyqtSignal(int)            # game_mode - lets typography swap
 
     _MODE_LABELS = {GAME_MODE_REDM: "REDM", GAME_MODE_FIVEM: "FIVEM"}
 

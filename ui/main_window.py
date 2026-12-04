@@ -634,9 +634,19 @@ class MainWindow(QMainWindow):
         self._restyle()
 
     def set_game_mode(self, mode):
-        """Swap the typography when the game mode changes (RedM vs FiveM)."""
+        """Swap the typography when the game mode changes (RedM vs FiveM).
+        Also sync the ServersPanel game filter to match the selected mode."""
         self._game_mode = mode
         self._restyle()
+        
+        # Sync ServersPanel game filter to follow the HomePanel mode
+        if hasattr(self, 'servers_panel') and self.servers_panel:
+            filter_text = 'RedM' if mode in ('redm', GAME_MODE_REDM, 0) else 'FiveM'
+            idx = self.servers_panel.game_filter.findText(filter_text)
+            if idx >= 0:
+                self.servers_panel.game_filter.setCurrentIndex(idx)
+                # Trigger filter to refresh the server list
+                self.servers_panel.filter_servers()
 
     def _restyle(self):
         base = self.fonts
