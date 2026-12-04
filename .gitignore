@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+dist/
+build/
+*.egg-info/
+
+# PyInstaller
+*.manifest
+
+# Logs & temp files
+launcher_crash.txt
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# JIT cache (Numba etc.)
+__mlcache__/

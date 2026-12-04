@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Launcher Core - Core functionality for launching games, server management
+"""
+
+import subprocess
+import os
+import sys
+import json
+import urllib.request
+import configparser
+import winreg
+import time
+from pathlib import Path
+from typing import Optional, Dict, List, Any, Tuple
+
+
+# ── Cache paths (shared with cache_panel.py) ──────────────────────────────
+CACHE_PATH = Path.home() / "AppData" / "Local" / "ZauberPoets" / "Cache"
+CACHE_FOLDERS = [
+    {"id": "logs", "name": "Logs"},
+    {"id": "temp", "name": "Temp"},
+    {"id": "cache", "name": "Cache"},
+    {"id": "downloads", "name": "Downloads"},
+]
+
+# ── QSettings configuration (ZauberPoets Launcher) ───────────────────────
+CONFIG_ORG = "ZauberPoets"
+CONFIG_APP = "Launcher"
+
+
+def _qsettings():
+    from PyQt6.QtCore import QSettings
+    return QSettings(CONFIG_ORG, CONFIG_APP)
+
+
+def load_config() -> Dict[str, Any]:
+    """Lade Konfiguration aus QSettings."""
+    settings = _qsettings()
+    try:
+        raw = settings.value("config", "{}")
+        if isinstance(raw, str):
+            import json
+            return json.loads(raw)
+    except Exception:
+        pass
+    return {
+        "game_mode": "redm",
+        "branding_title": "ZauberPoets Launcher",
+        "branding_logo": "",
+        "branding_show_logo": True,
+        "ui_colors": {"primary": "#FF5733", "secondary": "#33FF57", "accent": "#3357FF", "background": "#1A1A1A", "text": "#FFFFFF"},
+        "language": "de",
+        "wizard_completed": False,
+        "theme": "dark",
+        "voice_plugin_map": {},
+        "teamspeak_servers": [],
+        "ts_username": "",
+    }
+
+
+def save_config(config_dict: Dict[str, Any]) -> bool:
+    """Speichere Konfiguration in QSettings."""
+    settings = _qsettings()
+    try:
+        settings.setValue("config", json.dumps(config_dict))
+        settings.sync()
+        return True
+    except Exception:
+        return False
+
+
+# ── Game mode constants ────────────────────────────────────────────────────
+GAME_MODE_REDM = "redm"
+GAME_MODE_FIVEM = "fivem"
+
+DEFAULT_SYNC_CONFIG = {
+    "sync_enabled": False,
+    "update_channel": "stable",
+    "auto_update": True,
+    "voice_chat_enabled": False,
+    "voice_plugin_map": {}
+}
+
+
+# ── Game path detection ────────────────────────────────────────────────────
+def get_game_path(game: str) -> Optional[str]:
+    """Get game path from settings or auto-detect."""
+    settings = _qsettings()
+    path = settings.value(f"{game.lower()}_path", "")
+    if path and os.path.exists(path):
+        return path
+    if game.lower() == "fivem":
+        for p in [
+            os.path.expandvars(r"%LOCALAPPDATA%\FiveM\FiveM.exe"),
+            os.path.expandvars(r"%APPDATA%\FiveM\FiveM.exe"),
+            r"C:\Program Files\FiveM\FiveM.exe",
+            r"C:\Program Files (x86)\FiveM\FiveM.exe",
+        ]:
+            if os.path.exists(p):
+                return p
+    elif game.lower() == "redm":
+        for p in [
+            os.path.expandvars(r"%LOCALAPPDATA%\RedM\RedM.exe"),
+            os.path.expandvars(r"%APPDATA%\RedM\RedM.exe"),
+            r"C:\Program Files\RedM\RedM.exe",
+            r"C:\Program Files (x86)\RedM\RedM.exe",
+        ]:
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def launch_game(game: str, server_ip: str = "", server_port: int = 30120,
+                launch_args: Optional[List[str]] = None) -> bool:
+    """Launch FiveM or RedM game."""
+    path = get_game_path(game)
+    if not path:
+        return False
+    if not os.path.exists(path):
+        return False
+    args = launch_args or []
+    if server_ip:
+        args.append(f"+connect {server_ip}:{server_port}")
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(
+                [path] + args,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                cwd=os.path.dirname(path)
+            )
+        else:
+            subprocess.Popen([path] + args, cwd=os.path.dirname(path))
+        return True
+    except Exception:
+        return False
+
+
+# ── Server list (QSettings) ────────────────────────────────────────────────
+def get_server_list() -> List[Dict[str, Any]]:
+    settings = _qsettings()
+    servers_json = settings.value("servers", "[]")
+    try:
+        return json.loads(servers_json)
+    except json.JSONDecodeError:
+        return []
+
+
+def save_server_list(servers: List[Dict[str, Any]]) -> bool:
+    settings = _qsettings()
+    try:
+        settings.setValue("servers", json.dumps(servers))
+        settings.sync()
+        return True
+    except Exception:
+        return False
+
+
+def add_server(name: str, ip: str, port: int = 30120, game: str = "FiveM",
+               favorite: bool = False) -> bool:
+    servers = get_server_list()
+    server = {"name": name, "ip": ip, "port": port, "game": game, "favorite": favorite, "last_played": None}
+    servers.append(server)
+    return save_server_list(servers)
+
+
+def remove_server(index: int) -> bool:
+    servers = get_server_list()
+    if 0 <= index < len(servers):
+        servers.pop(index)
+        return save_server_list(servers)
+    return False
+
+
+def toggle_favorite(index: int) -> bool:
+    servers = get_server_list()
+    if 0 <= index < len(servers):
+        servers[index]["favorite"] = not servers[index]["favorite"]
+        return save_server_list(servers)
+    return False
+
+
+# ── Cache management ───────────────────────────────────────────────────────
+def get_cache_size() -> int:
+    cache_dir = Path.home() / "AppData" / "Local" / "ZauberPoets" / "Cache"
+    if not cache_dir.exists():
+        return 0
+    total = 0
+    for f in cache_dir.rglob("*"):
+        if f.is_file():
+            total += f.stat().st_size
+    return total
+
+
+def clear_cache(older_than_days: int = 7) -> int:
+    cache_dir = Path.home() / "AppData" / "Local" / "ZauberPoets" / "Cache"
+    if not cache_dir.exists():
+        return 0
+    removed = 0
+    now = time.time()
+    threshold = now - (older_than_days * 86400)
+    for f in cache_dir.rglob("*"):
+        if f.is_file():
+            mtime = f.stat().st_mtime
+            if mtime < threshold:
+                try:
+                    f.unlink()
+                    removed += 1
+                except Exception:
+                    pass
+    return removed
+
+
+# ── TeamSpeak functions ────────────────────────────────────────────────────
+def find_teamspeak() -> Optional[str]:
+    """Find TeamSpeak client executable in common paths."""
+    common_paths = [
+        r"C:\Program Files\TeamSpeak 3 Client\ts3client_win64.exe",
+        r"C:\Program Files (x86)\TeamSpeak 3 Client\ts3client_win64.exe",
+        os.path.expandvars(r"%APPDATA%\TeamSpeak\ts3client_win64.exe"),
+    ]
+    for p in common_paths:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def is_teamspeak_running() -> bool:
+    """Check if TeamSpeak client is running."""
+    try:
+        if sys.platform == "win32":
+            result = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq ts3client_win64.exe"],
+                capture_output=True, text=True, timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            return "ts3client_win64.exe" in result.stdout.lower()
+    except Exception:
+        pass
+    return False
+
+
+def connect_teamspeak_to_outbackveil(host: str, port: int, nickname: str,
+                                       ts_path: Optional[str] = None) -> tuple:
+    """Connect to TeamSpeak server via ts3client or protocol URL.
+    Returns (success: bool, message: str).
+    Prefer ts3server:// URL; on OSError 740 fall back to os.startfile (elevation).
+    """
+    if not ts_path:
+        ts_path = find_teamspeak()
+
+    if not ts_path or not os.path.exists(ts_path):
+        return False, "TeamSpeak client not found"
+
+    try:
+        url = f"ts3server://{host}:{port}?nickname={nickname}"
+        os.startfile(url)
+        return True, f"Verbinde mit {host}:{port} (via ts3server://)"
+    except OSError as e:
+        if e.winerror == 740:
+            try:
+                subprocess.Popen(
+                    [ts_path, f"ts3server://{host}:{port}?nickname={nickname}"],
+                    creationflags=subprocess.CREATE_NO_WINDOW
+                )
+                return True, f"Verbinde mit {host}:{port} (eleviert)"
+            except Exception as e2:
+                return False, f"TS-Verbindung fehlgeschlagen: {e2}"
+        return False, f"TS-Verbindung fehlgeschlagen: {e}"
+    except Exception as e:
+        return False, f"TS-Verbindung fehlgeschlagen: {e}"
+
+
+def scan_ts_favorites(log_callback=None) -> List[Dict[str, str]]:
+    """Scan TeamSpeak favorites from QSettings and/or TS bookmarks.ini.
+    Returns list of {name, host, port} dicts.
+    """
+    import configparser
+
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+
+    favorites = []
+    settings = _qsettings()
+    cached = settings.value("teamspeak_servers") or []
+    _log(f"🔍 Scanne TS Favoriten (gespeichert: {len(cached)} Einträge)")
+
+    # --- Load from QSettings ---
+    if cached:
+        for s in cached:
+            if isinstance(s, dict):
+                name = s.get("name", "")
+                host = s.get("host", "")
+                port = s.get("port", 9987)
+                if host:
+                    try:
+                        port = int(port)
+                    except Exception:
+                        port = 9987
+                    favorites.append({"name": name or host, "host": host, "port": port})
+        if favorites:
+            _log(f"✓ {len(favorites)} Favoriten aus QSettings geladen")
+        else:
+            _log("⚠ Keine gültigen TS Favoriten in QSettings gefunden")
+            favorites = []  # fall through to bookmark scan
+
+    # --- INI-based bookmark scanning ---
+    if not favorites:
+        bookmark_paths = [
+            os.path.expandvars(r"%APPDATA%\TS3Client\bookmarks.ini"),
+            os.path.expandvars(r"%APPDATA%\TeamSpeak 3 Client\bookmarks.ini"),
+            os.path.expandvars(r"%APPDATA%\TeamSpeak\TS5\bookmarks.ini"),
+            os.path.expandvars(r"%LOCALAPPDATA%\TeamSpeak\bookmarks.ini"),
+        ]
+        for bpath in bookmark_paths:
+            if not os.path.exists(bpath):
+                continue
+            try:
+                cp = configparser.ConfigParser(interpolation=None)
+                cp.read(bpath, encoding="utf-8")
+                for section in cp.sections():
+                    if section.startswith("bookmark"):
+                        label = cp.get(section, "label", fallback="")
+                        address = cp.get(section, "address", fallback="")
+                        port_str = cp.get(section, "port", fallback="9987")
+                        if address:
+                            try:
+                                port = int(port_str)
+                            except ValueError:
+                                port = 9987
+                            favorites.append({
+                                "name": label or address,
+                                "host": address,
+                                "port": port,
+                            })
+                if favorites:
+                    _log(f"✓ {len(favorites)} Favoriten aus {os.path.basename(bpath)} gelesen")
+            except Exception as e:
+                _log(f"⚠ Fehler beim Lesen von {bpath}: {e}")
+
+        # --- Registry fallback (TS3 classic) ---
+        if not favorites:
+            try:
+                _log("ℹ️ Versuche Registry-Scan...")
+                registry_paths = [
+                    (winreg.HKEY_CURRENT_USER, r"Software\TeamSpeak\Client"),
+                    (winreg.HKEY_CURRENT_USER, r"Software\TeamSpeak3\Client"),
+                ]
+                for root, subkey in registry_paths:
+                    try:
+                        key = winreg.OpenKey(root, subkey)
+                        i = 0
+                        while True:
+                            try:
+                                value_name, value_data, _ = winreg.EnumValue(key, i)
+                                if isinstance(value_data, str) and "://" in value_data:
+                                    uri = value_data.split("://", 1)[1]
+                                    parts = uri.split("/")
+                                    hostport = parts[0]
+                                    if ":" in hostport:
+                                        host, port = hostport.split(":", 1)
+                                        try:
+                                            port = int(port)
+                                        except ValueError:
+                                            port = 9987
+                                    else:
+                                        host = hostport
+                                        port = 9987
+                                    favorites.append({"name": host, "host": host, "port": port})
+                                i += 1
+                            except OSError:
+                                break
+                        winreg.CloseKey(key)
+                    except FileNotFoundError:
+                        continue
+            except Exception as e:
+                _log(f"⚠ Registry-Scan Fehler: {e}")
+
+        # Deduplicate
+        seen = set()
+        unique = []
+        for f in favorites:
+            key = f"{f['host']}:{f['port']}"
+            if key not in seen:
+                seen.add(key)
+                unique.append(f)
+                _log(f"  • {f['name']} ({f['host']}:{f['port']})")
+
+    if not unique:
+        _log("⚠ Keine TS Favoriten gefunden")
+
+    return unique
+
+
+def rescan_paths(log_callback=None) -> Dict[str, str]:
+    """Rescan common install paths for games/tools.
+    Returns dict with detected paths.
+    """
+    detected = {}
+    def _log(msg):
+        if log_callback:
+            log_callback(msg)
+
+    _log("🔍 Scanne Pfade...")
+    for game, finder in [("redm", find_redm), ("fivem", find_fivem)]:
+        path = finder()
+        if path:
+            detected[game] = path
+            _log(f"  ✓ {game}: {path}")
+        else:
+            _log(f"  ✗ {game}: nicht gefunden")
+    ts_path = find_teamspeak()
+    if ts_path:
+        detected["teamspeak"] = ts_path
+        _log(f"  ✓ teamspeak: {ts_path}")
+    else:
+        _log("  ✗ teamspeak: nicht gefunden")
+    _log("✓ Pfad-Scan abgeschlossen")
+    return detected
+
+
+# ── RedM/FiveM path finding ────────────────────────────────────────────────
+def find_redm() -> Optional[str]:
+    common_paths = [
+        os.path.expandvars(r"%LOCALAPPDATA%\RedM\RedM.exe"),
+        os.path.expandvars(r"%APPDATA%\RedM\RedM.exe"),
+        r"C:\Program Files\RedM\RedM.exe",
+        r"C:\Program Files (x86)\RedM\RedM.exe",
+    ]
+    for p in common_paths:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def find_fivem() -> Optional[str]:
+    common_paths = [
+        os.path.expandvars(r"%LOCALAPPDATA%\FiveM\FiveM.exe"),
+        os.path.expandvars(r"%APPDATA%\FiveM\FiveM.exe"),
+        r"C:\Program Files\FiveM\FiveM.exe",
+        r"C:\Program Files (x86)\FiveM\FiveM.exe",
+    ]
+    for p in common_paths:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+# ── Game launch ────────────────────────────────────────────────────────────
+def start_redm(server_ip: str = "", server_port: int = 30120,
+               ts_host: str = "", ts_port: int = 9987,
+               ts_nickname: str = "", sync_mode: str = "",
+               log_callback=None) -> bool:
+    if log_callback:
+        log_callback("Starting RedM...")
+    path = find_redm()
+    if not path:
+        if log_callback:
+            log_callback("RedM executable not found")
+        return False
+    args = []
+    if server_ip:
+        args.append(f"+connect {server_ip}:{server_port}")
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(
+                [path] + args,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                cwd=os.path.dirname(path)
+            )
+        else:
+            subprocess.Popen([path] + args, cwd=os.path.dirname(path))
+        if log_callback:
+            log_callback(f"RedM started on {server_ip}:{server_port}")
+        return True
+    except Exception as e:
+        if log_callback:
+            log_callback(f"Failed to start RedM: {e}")
+        return False
+
+
+def start_fivem(server_ip: str = "", server_port: int = 30120,
+                ts_host: str = "", ts_port: int = 9987,
+                ts_nickname: str = "", sync_mode: str = "",
+                log_callback=None) -> bool:
+    if log_callback:
+        log_callback("Starting FiveM...")
+    path = find_fivem()
+    if not path:
+        if log_callback:
+            log_callback("FiveM executable not found")
+        return False
+    args = []
+    if server_ip:
+        args.append(f"+connect {server_ip}:{server_port}")
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(
+                [path] + args,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                cwd=os.path.dirname(path)
+            )
+        else:
+            subprocess.Popen([path] + args, cwd=os.path.dirname(path))
+        if log_callback:
+            log_callback(f"FiveM started on {server_ip}:{server_port}")
+        return True
+    except Exception as e:
+        if log_callback:
+            log_callback(f"Failed to start FiveM: {e}")
+        return False
+
+
+def direct_connect_to_server(server_ip: str, server_port: int, game: str) -> bool:
+    if game.lower() == "redm":
+        return start_redm(server_ip, server_port)
+    elif game.lower() == "fivem":
+        return start_fivem(server_ip, server_port)
+    else:
+        return False
+
+
+# ── TCP port test ──────────────────────────────────────────────────────────
+def test_tcp_port(host: str, port: int, timeout: int = 5) -> Dict[str, Any]:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def test_connection(host: str, port: int, timeout: int = 5) -> Dict[str, Any]:
+    return test_tcp_port(host, port, timeout)
+
+
+def get_server_status(ip: str, port: int, timeout: int = 5) -> Dict[str, Any]:
+    return {"online": False}
+
+
+# ── Download / File ────────────────────────────────────────────────────────
+def download_file(url: str, dest: str, log_callback=None) -> Optional[str]:
+    try:
+        urllib.request.urlretrieve(url, dest)
+        return dest
+    except Exception as e:
+        if log_callback:
+            log_callback(f"Download fehlgeschlagen: {e}")
+        return None
+
+
+# ── Cache/scan helpers ─────────────────────────────────────────────────────
+def scan_cache(cache_path: Path, cache_folders: List[Dict[str, str]],
+               log_callback=None) -> Dict[str, int]:
+    result = {}
+    for folder in cache_folders:
+        folder_path = cache_path / folder["id"]
+        if folder_path.exists():
+            size = 0
+            for f in folder_path.rglob("*"):
+                if f.is_file():
+                    size += f.stat().st_size
+            result[folder["id"]] = size
+        else:
+            result[folder["id"]] = 0
+    return result
+
+
+def get_folder_size(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    for f in path.rglob("*"):
+        if f.is_file():
+            total += f.stat().st_size
+    return total
+
+
+def format_size(size_mb: int) -> str:
+    try:
+        size_mb = int(size_mb)
+    except Exception:
+        size_mb = 0
+    for unit in ["B", "KB", "MB", "GB"]:
+        if size_mb < 1024:
+            return f"{size_mb:.1f} {unit}"
+        size_mb /= 1024
+    return f"{size_mb:.1f} GB"
+
+
+# ── Server search (live API) ───────────────────────────────────────────────
+def search_servers(query: str, mode: str = "fivem", limit: int = 60) -> List[Dict[str, Any]]:
+    """Search live FiveM/RedM server list by name.
+    Returns list of server dicts (name, host, port, ...).
+    """
+    results = []
+    try:
+        if mode.lower() == "redm":
+            api_base = "https://servers-frontend.redm.net/api/servers/single"
+        else:
+            api_base = "https://servers-frontend.fivem.net/api/servers/single"
+        url = f"{api_base}/?limit={limit}&offset=0&search={query}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        servers = data.get("data", []) if isinstance(data, dict) else data
+        for s in servers:
+            try:
+                results.append({
+                    "name": s.get("info", {}).get("name") or s.get("name") or query,
+                    "host": s.get("ip") or s.get("host") or "",
+                    "port": int(s.get("port") or 30120),
+                    "info_port": int(s.get("info_port") or s.get("port") or 30120),
+                    "max_players": int(s.get("sv_maxclients") or s.get("maxplayers") or 64),
+                    "ping": int(s.get("ping") or 0),
+                    "players": int(s.get("clients_playing") or 0),
+                    "bots": int(s.get("bots") or 0),
+                })
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return results
+
+
+def get_mapping_for_server(server_address: str, voice_plugin_map: Dict[str, Any],
+                           log_callback=None) -> Optional[Dict[str, Any]]:
+    return None
+
+
+def _split_ts_address(address: str) -> Tuple[str, int]:
+    """Split "host:port" into (host, port)."""
+    try:
+        if ":" in address:
+            host, port = address.split(":", 1)
+            return host, int(port)
+        else:
+            return address, 9987
+    except Exception:
+        return address, 9987
+
+
+def resolve_sync_for_server(mapping: Dict[str, Any], global_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if global_cfg is None:
+        global_cfg = {}
+    return {
+        "sync_enabled": mapping.get("sync_enabled", global_cfg.get("sync_enabled", True)),
+        "update_channel": mapping.get("update_channel", global_cfg.get("update_channel", DEFAULT_SYNC_CONFIG["update_channel"]))
+    }
+
+
+def set_last_server(game_mode: str, server: Dict[str, Any], log_callback=None,
+                    sync_enabled=None, update_channel=None) -> bool:
+    settings = _qsettings()
+    try:
+        last_server = {
+            "game_mode": game_mode,
+            "name": server.get("name"),
+            "ip": server.get("ip"),
+            "port": server.get("port", 30120),
+            "timestamp": int(time.time()),
+            "sync_enabled": sync_enabled,
+            "update_channel": update_channel
+        }
+        settings.setValue("last_server", json.dumps(last_server))
+        settings.sync()
+        return True
+    except Exception:
+        return False
+
+
+def auto_connect_via_console(exe_path: str, ip: str, port: int, mode: str,
+                             log_callback=None) -> bool:
+    return False
+
+
+def check_game_status(ip: str, port: int, log_callback=None) -> Dict[str, Any]:
+    return {"online": False, "players": 0, "max_players": 0}
+
+
+def open_settings_folder():
+    import webbrowser
+    webbrowser.open("https://github.com/ZauberPoets/launcher")
+
+
+def _fetch_game_servers(log_callback=None):
+    return []
+
+
+# ── Version / Update ──────────────────────────────────────────────────────
+def get_velopack_release_path():
+    return Path(__file__).parent / "tkinter_modern" / "dist" / "velopack-releases" / "releases.win.json"
+
+
+def check_velopack_update(current_version, log_callback=None):
+    return {"update_available": False, "latest_version": current_version, "download_url": None}
+
+
+def velopack_update_available(current_version, log_callback=None):
+    return False
+
+
+def check_for_update(current_version, log_callback=None):
+    return {"update_available": False, "latest_version": current_version, "download_url": None}
+
+
+# ── System info ────────────────────────────────────────────────────────────
+def get_system_info() -> Dict[str, Any]:
+    import platform
+    return {
+        "os": platform.system(),
+        "os_version": platform.version(),
+        "architecture": platform.machine(),
+        "python_version": platform.python_version(),
+        "steam_running": is_steam_running()
+    }
+
+
+class GameLauncher:
+    """Game launcher thread class"""
+
+    def __init__(self, game: str, server_ip: str = "", server_port: int = 30120):
+        self.game = game
+        self.server_ip = server_ip
+        self.server_port = server_port
+        self.process = None
+
+    def launch(self) -> bool:
+        return launch_game(self.game, self.server_ip, self.server_port)
+
+    def wait(self, timeout: Optional[float] = None) -> int:
+        if self.process:
+            return self.process.wait(timeout)
+        return -1
+
+    def terminate(self):
+        if self.process:
+            self.process.terminate()
+
+
+def main():
+    """Test functions"""
+    print("Testing launcher core...")
+    print(f"Steam running: {is_steam_running()}")
+    print(f"FiveM path: {get_game_path('FiveM')}")
+    print(f"RedM path: {get_game_path('RedM')}")
+    print(f"Cache size: {get_cache_size() / (1024*1024):.2f} MB")
+    print(f"System info: {get_system_info()}")
+    servers = get_server_list()
+    print(f"Servers: {len(servers)}")
+
+
+if __name__ == "__main__":
+    main()
