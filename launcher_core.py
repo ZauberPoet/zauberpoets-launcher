@@ -541,15 +541,16 @@ def get_folder_size(path):
 
 # ============ VOICE PLUGINS ============
 def refresh_voice_plugin_map_data(log_callback=None):
-    """Return the current voice plugin map from config. Used by settings panel to list mappings."""
+    """Return the current voice plugin map from config as list of (server, entry) tuples.
+    Used by settings panel to list mappings."""
     try:
         cfg = load_config()
         vmap = cfg.get('voice_plugin_map')
         if isinstance(vmap, dict):
-            return vmap
-        return {}
+            return list(vmap.items())
+        return []
     except Exception:
-        return {}
+        return []
 
 def save_voice_plugin_map(plugin_map, log_callback=None):
     try:
@@ -576,10 +577,14 @@ def connect_teamspeak_to_server(ts_host, ts_port, ts_nickname, ts_path=None, log
 
 def get_plugin_for_current_server(server_address, log_callback=None):
     """
-    Return the plugin for a given server address.
+    Return the plugin for a given server address or server dict.
     In settings_panel.py this is called as: get_plugin_for_current_server(server, self.get_plugin_map())
-    so the second positional argument may be a plugin_map dict.
+    where server is a dict {"name": "...", "address": "..."}
     """
+    # Extract address from server dict
+    if isinstance(server_address, dict):
+        server_address = server_address.get('address', '')
+    
     if isinstance(log_callback, dict):
         plugin_map = log_callback
         entry = plugin_map.get(server_address)
