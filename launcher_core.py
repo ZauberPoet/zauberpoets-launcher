@@ -160,14 +160,55 @@ class AutostartManager:
 
 # ============ TEAMSPEAK ============
 def find_teamspeak(log_callback=None):
+    """
+    Find TeamSpeak 3 Client executable (NOT TeamSpeak 5/6).
+    Returns the path to ts3client_win64.exe or None if not found.
+    """
+    import os
     common_paths = [
+        # Standard TS3 installation paths
         r"C:\Program Files\TeamSpeak 3 Client\ts3client_win64.exe",
         r"C:\Program Files (x86)\TeamSpeak 3 Client\ts3client_win64.exe",
-        os.path.expandvars(r"%APPDATA%\TeamSpeak\ts3client_win64.exe"),
+        os.path.expandvars(r"%APPDATA%\TeamSpeak 3 Client\ts3client_win64.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\TeamSpeak 3 Client\ts3client_win64.exe"),
+        # Steam installation
+        os.path.expandvars(r"%ProgramFiles(x86)%\Steam\steamapps\common\TeamSpeak 3 Client\ts3client_win64.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Steam\steamapps\common\TeamSpeak 3 Client\ts3client_win64.exe"),
+    ]
+    # Exclude TS5/TS6 paths explicitly
+    excluded_dirs = [
+        "TeamSpeak 5",
+        "TeamSpeak 6",
+        r"TeamSpeak\Client",  # TS5/6 new client location
+        r"TeamSpeak\TS5",
+        r"TeamSpeak\TS6",
     ]
     for p in common_paths:
         if os.path.exists(p):
-            return p
+            # Double-check it's actually TS3 (not TS5/6 with same name)
+            p_lower = p.lower()
+            if any(excl.lower() in p_lower for excl in excluded_dirs):
+                continue
+            # Verify filename is ts3client
+            if "ts3client" in os.path.basename(p).lower():
+                return p
+    # Registry fallback: TS3 usually registers itself
+    try:
+        import winreg
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                key = winreg.OpenKey(root, r"Software\TeamSpeak 3 Client")
+                path, _ = winreg.QueryValueEx(key, "InstallPath")
+                winreg.CloseKey(key)
+                exe = os.path.join(path, "ts3client_win64.exe")
+                if os.path.exists(exe):
+                    return exe
+            except FileNotFoundError:
+                continue
+            except Exception:
+                pass
+    except ImportError:
+        pass
     return None
 
 def connect_teamspeak_to_outbackveil(ts_host, ts_port, ts_nickname, ts_path=None, log_callback=None):
@@ -500,9 +541,23 @@ def get_folder_size(path):
 
 # ============ VOICE PLUGINS ============
 def refresh_voice_plugin_map_data(log_callback=None):
-    return {}
+    """Return the current voice plugin map from config. Used by settings panel to list mappings."""
+    try:
+        cfg = load_config()
+        vmap = cfg.get('voice_plugin_map')
+        if isinstance(vmap, dict):
+            return vmap
+        return {}
+    except Exception:
+        return {}
 
 def save_voice_plugin_map(plugin_map, log_callback=None):
+    try:
+        cfg = load_config()
+        cfg['voice_plugin_map'] = plugin_map
+        save_config(cfg)
+    except Exception:
+        pass
     return None
 
 def normalize_mapping_entry(entry):
@@ -520,10 +575,41 @@ def connect_teamspeak_to_server(ts_host, ts_port, ts_nickname, ts_path=None, log
     return connect_teamspeak_to_outbackveil(ts_host, ts_port, ts_nickname, ts_path, log_callback)
 
 def get_plugin_for_current_server(server_address, log_callback=None):
+    """
+    Return the plugin for a given server address.
+    In settings_panel.py this is called as: get_plugin_for_current_server(server, self.get_plugin_map())
+    so the second positional argument may be a plugin_map dict.
+    """
+    if isinstance(log_callback, dict):
+        plugin_map = log_callback
+        entry = plugin_map.get(server_address)
+        if entry:
+            if isinstance(entry, dict):
+                return entry.get('plugin', 'none') or 'none'
+            if isinstance(entry, str):
+                return entry
+            return 'none'
+        return 'none'
     return None
 
-def apply_voice_plugin_choice(plugin_name, log_callback=None):
-    return True
+def apply_voice_plugin_choice(plugin_name, game_mode=None, ts_path=None, log_callback=None):
+    """
+    Apply/install the selected voice plugin.
+    Called in settings_panel.py as: apply_voice_plugin_choice(self.active_plugin, game_mode, ts_path=ts_path, log_callback=None)
+    """
+    log = _resolve_log_callback(log_callback)
+    if plugin_name in (None, 'none', ''):
+        log("Voice plugin: none (skip)")
+        return True
+    if plugin_name == 'saltychat':
+        log("Voice plugin: SaltyChat -> install if missing")
+        return install_saltychat_only(ts_path, log)
+    elif plugin_name == 'yaca':
+        log("Voice plugin: YaCA -> install if missing")
+        return install_yaca_only(ts_path, log)
+    else:
+        log(f"Voice plugin: unknown '{plugin_name}' (skip)")
+        return True
 
 # ============ INSTALLS ============
 def install_redm(log_callback=None):
