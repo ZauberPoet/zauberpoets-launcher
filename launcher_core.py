@@ -250,6 +250,23 @@ def start_teamspeak(ts_path=None, log_callback=None):
         log(f"Failed to start TeamSpeak: {e}")
         return False
 
+def stop_teamspeak(log_callback=None):
+    """Stop running TeamSpeak 3 client if it is active."""
+    log = _resolve_log_callback(log_callback)
+    if is_teamspeak_running():
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "ts3client_win64.exe"],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            log("TeamSpeak 3 Prozess beendet")
+        except Exception as e:
+            log(f"Konnte TS3 nicht beenden: {e}")
+    else:
+        log("TeamSpeak 3 nicht am Laufen")
+    return True
+
 def is_teamspeak_running():
     try:
         if sys.platform == "win32":
@@ -606,15 +623,34 @@ def apply_voice_plugin_choice(plugin_name, game_mode=None, ts_path=None, log_cal
     if plugin_name in (None, 'none', ''):
         log("Voice plugin: none (skip)")
         return True
+
+    # Resolve TeamSpeak path
+    if not ts_path or not os.path.exists(ts_path):
+        ts_path = find_teamspeak()
+    if not ts_path or not os.path.exists(ts_path):
+        log("TeamSpeak 3 nicht gefunden - kann Plugin nicht installieren")
+        return False
+
+    # Stop TeamSpeak if running before installing (to avoid locked files)
+    if is_teamspeak_running():
+        log("TeamSpeak 3 läuft - werde beendet vor Plugin-Installation")
+        stop_teamspeak(log)
+
     if plugin_name == 'saltychat':
         log("Voice plugin: SaltyChat -> install if missing")
-        return install_saltychat_only(ts_path, log)
+        ok = install_saltychat_only(ts_path, log)
     elif plugin_name == 'yaca':
         log("Voice plugin: YaCA -> install if missing")
-        return install_yaca_only(ts_path, log)
+        ok = install_yaca_only(ts_path, log)
     else:
         log(f"Voice plugin: unknown '{plugin_name}' (skip)")
         return True
+
+    if ok:
+        log("Plugin installiert - starte TeamSpeak 3 neu...")
+        start_teamspeak(ts_path, log)
+        log("Bitte Plugin im TS3-Menü aktivieren: Extras -> Optionen -> Plugins")
+    return ok
 
 # ============ INSTALLS ============
 def install_redm(log_callback=None):
