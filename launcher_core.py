@@ -211,6 +211,20 @@ def find_teamspeak(log_callback=None):
         pass
     return None
 
+def _shell_execute(ts_path, args):
+    """Startet TS3 via ShellExecuteW – umgeht die WinError-740-Problematik von Popen."""
+    import ctypes
+    # SW_SHOWNORMAL = 1
+    try:
+        f = ctypes.windll.shell32.ShellExecuteW
+        f.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int]
+        f.restype = ctypes.c_int
+        r = f(1, None, ts_path, args, None, 1)
+        return r != 0
+    except Exception as e:
+        return False
+
+
 def connect_teamspeak_to_outbackveil(ts_host, ts_port, ts_nickname, ts_path=None, log_callback=None):
     log = _resolve_log_callback(log_callback)
     if not ts_path:
@@ -218,23 +232,14 @@ def connect_teamspeak_to_outbackveil(ts_host, ts_port, ts_nickname, ts_path=None
     if not ts_path or not os.path.exists(ts_path):
         log("TeamSpeak client not found")
         return False, "TeamSpeak client not found"
-    try:
-        url = f"ts3server://{ts_host}:{ts_port}?nickname={ts_nickname}"
-        os.startfile(url)
-        return True, f"Verbinde mit {ts_host}:{ts_port} (via ts3server://)"
-    except OSError as e:
-        if e.winerror == 740:
-            try:
-                subprocess.Popen(
-                    [ts_path, f"ts3server://{ts_host}:{ts_port}?nickname={ts_nickname}"],
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-                return True, f"Verbinde mit {ts_host}:{ts_port} (eleviert)"
-            except Exception as e2:
-                return False, f"TS-Verbindung fehlgeschlagen: {e2}"
-        return False, f"TS-Verbindung fehlgeschlagen: {e}"
-    except Exception as e:
-        return False, f"TS-Verbindung fehlgeschlagen: {e}"
+
+    url = f"ts3server://{ts_host}:{ts_port}?nickname={ts_nickname}"
+    # Explizites Launchen via ShellExecuteW, damit das ts3server://-Protokoll
+    # immer beim TS3-Client ankommt und nicht an TS5/TS6 weitergeleitet wird.
+    success = _shell_execute(ts_path, url)
+    if success:
+        return True, f"Verbinde mit {ts_host}:{ts_port} (via TS3)"
+    return False, f"TS-Verbindung fehlgeschlagen"
 
 def start_teamspeak(ts_path=None, log_callback=None):
     log = _resolve_log_callback(log_callback)
@@ -244,7 +249,13 @@ def start_teamspeak(ts_path=None, log_callback=None):
         log("TeamSpeak client not found")
         return False
     try:
-        subprocess.Popen([ts_path], creationflags=subprocess.CREATE_NO_WINDOW)
+        # Use os.startfile (ShellExecute) because plain Popen fails with
+        # WinError 740 for the TS3 exe (requires elevation in its manifest).
+        try:
+            os.startfile(ts_path)
+        except Exception:
+            # Fallback for non-Windows or unusual hosts
+            subprocess.Popen([ts_path], shell=True)
         return True
     except Exception as e:
         log(f"Failed to start TeamSpeak: {e}")
@@ -614,9 +625,99 @@ def get_plugin_for_current_server(server_address, log_callback=None):
         return 'none'
     return None
 
+def _find_ts3_settings_db():
+    """Return the path to the TS3 client settings.db, or None if not found."""
+    candidates = [
+        os.path.join(os.path.expandvars(r"%APPDATA%"), "TS3Client", "settings.db"),
+        os.path.join(os.path.expandvars(r"%APPDATA%"), "TeamSpeak 3 Client", "settings.db"),
+        os.path.join(os.path.expandvars(r"%LOCALAPPDATA%"), "TS3Client", "settings.db"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+# Stable identifiers for the supported voice plugins inside the Addons table value
+_TS3_PLUGIN_IDS = {
+    'saltychat': 'info=saltychat',
+    'yaca': 'info=yaca',
+}
+
+
+def set_voice_plugin_active(plugin_name, log_callback=None):
+    """Activate the chosen voice plugin and deactivate the other one inside the
+    TS3 client settings.db (Addons table, 'enabled=' flag).
+
+    This is a pure local DB edit and does NOT require TS3 to be running or
+    stopped by itself - the caller is responsible for stopping TS3 beforehand
+    so the SQLite file is not locked.
+
+    Returns True when the DB was updated (or nothing needed changing).
+    """
+    log = _resolve_log_callback(log_callback)
+    target = (plugin_name or "").lower()
+    if target not in _TS3_PLUGIN_IDS:
+        log(f"VoIP-Aktivierung: unbekanntes Plugin '{plugin_name}' (skip)")
+        return False
+
+    db_path = _find_ts3_settings_db()
+    if not db_path:
+        log("TS3 settings.db nicht gefunden - Plugin-Aktivierung übersprungen")
+        return False
+
+    con = None
+    ok = False
+    try:
+        con = sqlite3.connect(db_path, timeout=10)
+        cur = con.cursor()
+        cur.execute("SELECT key, value FROM Addons")
+        rows = cur.fetchall()
+        for key, value in rows:
+            if not value or "enabled=" not in value:
+                continue
+            vlow = value.lower()
+            if "info=saltychat" in vlow:
+                should_enable = (target == "saltychat")
+                display = "SaltyChat"
+            elif "info=yaca" in vlow:
+                should_enable = (target == "yaca")
+                display = "YaCA"
+            else:
+                continue
+            new_val = re.sub(
+                r"enabled=(true|false)",
+                "enabled=%s" % ("true" if should_enable else "false"),
+                value,
+                count=1,
+            )
+            if new_val != value:
+                cur.execute("UPDATE Addons SET value=? WHERE key=?", (new_val, key))
+                log(f"TS3 Plugin {display}: {'aktiviert' if should_enable else 'deaktiviert'}")
+        con.commit()
+        ok = True
+    except Exception as e:
+        log(f"TS3 Plugin-Aktivierung fehlgeschlagen: {e}")
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return ok
+
+
 def apply_voice_plugin_choice(plugin_name, game_mode=None, ts_path=None, log_callback=None):
     """
     Apply/install the selected voice plugin.
+
+    Steps:
+      1. Resolve TS3 path
+      2. Stop TS3 if running (so settings.db and plugin files are not locked)
+      3. Install the chosen plugin if missing
+      4. Enable the chosen plugin and disable the other one in TS3 settings.db
+      5. Restart TS3 so the change takes effect
+
     Called in settings_panel.py as: apply_voice_plugin_choice(self.active_plugin, game_mode, ts_path=ts_path, log_callback=None)
     """
     log = _resolve_log_callback(log_callback)
@@ -631,10 +732,12 @@ def apply_voice_plugin_choice(plugin_name, game_mode=None, ts_path=None, log_cal
         log("TeamSpeak 3 nicht gefunden - kann Plugin nicht installieren")
         return False
 
-    # Stop TeamSpeak if running before installing (to avoid locked files)
-    if is_teamspeak_running():
+    # Stop TeamSpeak if running before installing (to avoid locked files/DB)
+    was_running = is_teamspeak_running()
+    if was_running:
         log("TeamSpeak 3 läuft - werde beendet vor Plugin-Installation")
         stop_teamspeak(log)
+        time.sleep(1.0)
 
     if plugin_name == 'saltychat':
         log("Voice plugin: SaltyChat -> install if missing")
@@ -644,12 +747,15 @@ def apply_voice_plugin_choice(plugin_name, game_mode=None, ts_path=None, log_cal
         ok = install_yaca_only(ts_path, log)
     else:
         log(f"Voice plugin: unknown '{plugin_name}' (skip)")
+        if was_running:
+            start_teamspeak(ts_path, log)
         return True
 
     if ok:
-        log("Plugin installiert - starte TeamSpeak 3 neu...")
+        # Enable the chosen plugin and disable the other one in TS3 settings.db
+        set_voice_plugin_active(plugin_name, log)
+        log("Plugin installiert und aktiviert - starte TeamSpeak 3 neu...")
         start_teamspeak(ts_path, log)
-        log("Bitte Plugin im TS3-Menü aktivieren: Extras -> Optionen -> Plugins")
     return ok
 
 # ============ INSTALLS ============

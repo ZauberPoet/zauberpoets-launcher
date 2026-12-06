@@ -177,6 +177,7 @@ class VoicePanel(QWidget):
 
         username = self.ts_username.text().strip()
         self.connect_btn.setText("Verbinde...")
+        self.connect_btn.clearFocus()   # Fokus vom Button löschen, bevor er disabled wird
         self.connect_btn.setEnabled(False)
 
         def do():
